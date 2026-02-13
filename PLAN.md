@@ -1,78 +1,81 @@
-# OpenClaw on Azure VM Plan (Budget: CAD $100/month)
+# OpenClaw (AI assistant) on Azure VM - Practical Plan
 
-## 1) Quick answers
+This plan is based on OpenClaw's current docs and recommended flows (installer,
+`openclaw onboard`, Linux gateway, SSH tunnel/Tailscale, and security audit).
 
-- **Can this work on Azure VM?** Yes.
-- **Do you need to remote into it?** Yes, at least by **SSH** for setup and maintenance.
-- **Can it be Ubuntu Server?** Yes. **Ubuntu Server 22.04 LTS** is a good default.
-- **Do you need a GPU VM?** Usually no for build/testing; maybe yes only if you want smoother remote gameplay visuals.
+Budget target: **CAD $100/month**
 
 ---
 
-## 2) Budget-fit VM recommendation
+## 1) Direct answers to your questions
 
-Your budget is **CAD $100/month** total, so use a low-cost general-purpose VM and control uptime.
+- **Can OpenClaw run on Azure VM?** Yes.
+- **Do I need to remote to it?** Yes, at least via **SSH** for setup/ops.
+- **Can it be Ubuntu Server?** Yes, and this is recommended.
+- **Do I need a desktop GUI on the VM?** No. For normal operation, use SSH + browser
+  on your local machine via tunnel or Tailscale.
 
-### Recommended baseline (best fit)
+---
 
-- **VM size:** `Standard_B2s` (2 vCPU, 4 GB RAM)
-- **OS:** Ubuntu Server 22.04 LTS
+## 2) Recommended VM type for your budget
+
+Use a small general-purpose Linux VM. OpenClaw gateway is lightweight compared to GPU workloads.
+
+### Recommended baseline
+
+- **Size:** `Standard_B2s` (2 vCPU, 4 GB RAM)
+- **OS:** Ubuntu Server 22.04 LTS (or 24.04 LTS)
 - **Disk:** 64 GB Standard SSD
-- **Use case fit:** Build/install/test, light runtime, remote admin via SSH
+- **Runtime:** Node (recommended by OpenClaw docs; Bun not recommended for gateway)
 
-### Why this baseline
+### Budget fit (rough CAD/month, region-dependent)
 
-- Keeps monthly cost under control
-- Enough for compiling and running a lightweight app/game stack
-- Easy to secure and maintain
+- `B1ms` (1 vCPU, 2 GB): ~CAD 30-55 total, can be tight
+- `B2s` (2 vCPU, 4 GB): ~CAD 55-90 total, best balance
+- `D2s_v5` class: often near/over CAD 100 after disk/network
 
-### Cost guidance (rough, region-dependent)
-
-Always verify in Azure Pricing Calculator, but rough monthly totals:
-
-- **B2s + 64 GB SSD + modest bandwidth:** often around **CAD $55-$90/month**
-- **D-series (more RAM/CPU):** may push close to or above **CAD $100/month**
-- **GPU VMs (NV-series):** usually **well above** CAD $100/month if left running
+Use Azure Pricing Calculator before purchase. Keep some headroom for bandwidth and snapshots.
 
 ---
 
-## 3) Architecture choice
+## 3) Deployment model to use
 
-## Option A (recommended): Ubuntu Server + SSH only
+## Model A (recommended): Ubuntu Server + native OpenClaw install
 
-Use this if the VM is mainly for install/build/testing and not interactive gaming.
+Why:
 
-- Lowest cost
-- Strongest security posture
-- Easiest to maintain
+- Matches OpenClaw quickstart docs
+- Simplest path (`install.sh` + onboarding wizard)
+- Lowest maintenance overhead
 
-## Option B: Ubuntu Server + lightweight remote desktop
+## Model B (optional): Docker on Ubuntu Server
 
-Use this only if you must see the game UI on the VM.
+Why:
 
-- Add XFCE + xRDP
-- Open TCP 3389 only to your IP
-- Higher resource usage and more attack surface
+- Better isolation and reproducibility
+- Matches OpenClaw Hetzner/GCP VPS docs
 
-If you only need to play, consider running OpenClaw locally and using Azure only for build/automation.
+Tradeoff:
+
+- More moving parts (Docker compose, image rebuilds, volume ownership)
+
+For your first deployment on Azure and CAD 100 budget, **Model A first**.
 
 ---
 
-## 4) Provisioning steps (Azure)
+## 4) Azure provisioning steps
 
-1. Create resource group (single region near you).
-2. Create VM with:
-   - Ubuntu Server 22.04 LTS
-   - `Standard_B2s`
-   - SSH key authentication (no password)
-   - Standard public IP
-   - 64 GB Standard SSD
-3. In NSG:
-   - Allow **22/tcp** from **your public IP only**
-   - Deny broad inbound rules
-4. Set VM auto-shutdown schedule (for cost control).
+1. Create resource group in a nearby region (for Canada, usually `canadacentral`).
+2. Create VM (`B2s`, Ubuntu Server, 64 GB SSD, SSH key auth).
+3. NSG inbound rules:
+   - Allow `22/tcp` from **your public IP only**
+   - Deny everything else inbound
+4. Enable Azure budget alerts:
+   - Warning: CAD 80
+   - Hard alert: CAD 100
+5. Optional: auto-shutdown schedule if not 24/7.
 
-Example Azure CLI (adjust names/region):
+Example CLI:
 
 ```bash
 az group create --name rg-openclaw --location canadacentral
@@ -91,7 +94,7 @@ az vm create \
 
 ---
 
-## 5) Initial hardening (do this before installing app)
+## 5) Harden the VM first
 
 SSH in:
 
@@ -99,18 +102,19 @@ SSH in:
 ssh azureuser@<VM_PUBLIC_IP>
 ```
 
-Update and harden:
+Base hardening:
 
 ```bash
 sudo apt update && sudo apt -y upgrade
-sudo apt install -y ufw fail2ban unattended-upgrades
+sudo apt install -y ufw fail2ban unattended-upgrades ca-certificates curl git
+
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 sudo ufw allow from <YOUR_PUBLIC_IP> to any port 22 proto tcp
 sudo ufw enable
 ```
 
-SSH daemon safety:
+SSH hardening:
 
 ```bash
 sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
@@ -120,96 +124,169 @@ sudo systemctl restart ssh
 
 ---
 
-## 6) Install OpenClaw (source build plan)
+## 6) Install OpenClaw on the VM (native, recommended)
 
-> Note: exact package list/binary name can vary by OpenClaw repo branch. Follow repo README if it differs.
+OpenClaw docs recommend installer script + onboarding wizard.
 
-Install build dependencies:
-
-```bash
-sudo apt install -y \
-  git build-essential cmake ninja-build pkg-config \
-  libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev \
-  libopenal-dev zlib1g-dev
-```
-
-Clone and build:
+Install:
 
 ```bash
-git clone <OPENCLAW_REPO_URL>
-cd <OPENCLAW_REPO_DIR>
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
+curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-onboard
 ```
 
-Run binary (name/path depends on project output):
+Run onboarding wizard:
 
 ```bash
-./build/<openclaw-binary>
+openclaw onboard --install-daemon
 ```
 
-If OpenClaw requires original game assets/data files, copy only legally owned files to the VM.
+Recommended onboarding choices:
+
+- Mode: `local`
+- Gateway bind: `loopback`
+- Gateway auth: `token` (keep enabled even on loopback)
+- Port: `18789`
+- Tailscale: `off` initially (you can add later)
+
+For scripted setup (optional):
+
+```bash
+openclaw onboard --non-interactive \
+  --mode local \
+  --auth-choice apiKey \
+  --anthropic-api-key "$ANTHROPIC_API_KEY" \
+  --gateway-port 18789 \
+  --gateway-bind loopback \
+  --install-daemon \
+  --daemon-runtime node
+```
+
+Make Linux service survive logout:
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
 
 ---
 
-## 7) Optional: remote desktop (only if needed)
+## 7) How to use it remotely (no GUI needed on VM)
+
+You do not need RDP/XFCE for normal use.
+
+From your laptop:
 
 ```bash
-sudo apt install -y xfce4 xrdp
-sudo adduser xrdp ssl-cert
-sudo systemctl enable xrdp --now
+ssh -N -L 18789:127.0.0.1:18789 azureuser@<VM_PUBLIC_IP>
 ```
 
-Then allow RDP only from your IP:
+Then open locally:
+
+- `http://127.0.0.1:18789/`
+
+If prompted:
+
+- Get token on VM: `openclaw config get gateway.auth.token`
+- Paste token into Control UI
+
+If pairing is required:
 
 ```bash
-sudo ufw allow from <YOUR_PUBLIC_IP> to any port 3389 proto tcp
+openclaw devices list
+openclaw devices approve <requestId>
 ```
-
-Security note: RDP increases exposure. Keep it IP-restricted and disable when not needed.
 
 ---
 
-## 8) Safe-use recommendations
+## 8) Safe-use baseline for OpenClaw
 
-## Security
+Apply these from day 1:
 
-- Use SSH keys only; disable password auth.
-- Restrict inbound ports to your IP (22, and 3389 only if required).
-- Keep OS patched (`unattended-upgrades` + periodic manual updates).
-- Use non-root user with sudo.
-- Keep secrets out of repo; use env vars or Azure Key Vault if needed.
-- Enable Microsoft Defender for Cloud basic recommendations if available.
+1. Keep gateway private:
+   - `gateway.bind: "loopback"`
+   - Use SSH tunnel or Tailscale Serve (not public direct bind)
+2. Keep gateway auth on:
+   - `gateway.auth.mode: "token"` (or password)
+3. Lock down who can message the bot:
+   - DM policy `pairing` or strict allowlists
+   - Never run broad-open DM/group settings unless intentional
+4. In groups, require mention:
+   - `groups: { "*": { requireMention: true } }`
+5. Start conservative with automations:
+   - Set heartbeat to off first: `agents.defaults.heartbeat.every: "0m"`
+6. Run security checks regularly:
+   - `openclaw security audit --deep`
+   - `openclaw security audit --fix`
+7. Reduce tool blast radius:
+   - Enable sandboxing for non-main/all sessions as needed
+   - Deny risky tools for shared/public inboxes (`exec`, `browser`, etc.)
+8. Protect local state on disk:
+   - `~/.openclaw` should be private (`700` dir, `600` sensitive files)
+9. Treat plugins as trusted code only:
+   - install from trusted sources, pin versions where possible
 
-## Cost control
+Safe starter config example:
 
-- Create an Azure Budget alert at **CAD $80** (warning) and **CAD $100** (hard alert).
-- Enable auto-shutdown daily when idle.
-- Stop/deallocate VM when not used.
-- Avoid GPU SKUs unless temporarily required.
-
-## Reliability
-
-- Snapshot disk before major upgrades.
-- Keep install steps scripted in a shell script for reproducibility.
-- Document OpenClaw version/commit used.
-
-## Legal/safety
-
-- Use only legally obtained game assets/data.
-- Do not redistribute proprietary game files.
+```json5
+{
+  gateway: {
+    mode: "local",
+    bind: "loopback",
+    port: 18789,
+    auth: { mode: "token", token: "replace-with-long-random-token" },
+  },
+  channels: {
+    whatsapp: {
+      dmPolicy: "pairing",
+      groups: { "*": { requireMention: true } },
+    },
+  },
+  agents: {
+    defaults: {
+      heartbeat: { every: "0m" },
+    },
+  },
+}
+```
 
 ---
 
-## 9) Recommended final setup for your budget
+## 9) Operations checklist (weekly/monthly)
 
-For CAD $100/month, start with:
+Weekly:
 
-- Ubuntu Server 22.04 LTS
-- `Standard_B2s`
-- 64 GB Standard SSD
-- SSH-only administration
-- Auto-shutdown enabled
-- Budget alerts configured
+```bash
+openclaw gateway status
+openclaw health
+openclaw status --deep
+openclaw security audit --deep
+```
 
-Upgrade only if you observe real CPU/RAM pressure during build/runtime.
+Monthly updates:
+
+```bash
+curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-onboard
+openclaw doctor
+openclaw gateway restart
+openclaw health
+```
+
+Back up:
+
+- `~/.openclaw/openclaw.json`
+- `~/.openclaw/credentials/`
+- `~/.openclaw/agents/`
+- `~/.openclaw/workspace/`
+
+---
+
+## 10) Final recommendation
+
+For your **CAD 100/month** cap:
+
+- Deploy **Ubuntu Server + B2s + 64 GB SSD**
+- Use **SSH only** (no remote desktop)
+- Run OpenClaw with **loopback + token auth**
+- Access dashboard through **SSH tunnel** from your laptop
+- Run `openclaw security audit --deep` on a schedule
+
+This is the best cost/safety balance for a personal always-on OpenClaw gateway on Azure.
